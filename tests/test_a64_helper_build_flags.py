@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = Path(os.environ.get("LONGSHOT_BUILD_TEST_SOURCE", ROOT / "nx2" / "build.py"))
 spec = importlib.util.spec_from_file_location("a64_helper_build", SOURCE)
 build = importlib.util.module_from_spec(spec)
-# Avoid probing the machine's native CPU with clang while importing the consumer.
-with mock.patch.dict(os.environ, {"RX_MARCH": "x86-64-v3"}):
+# This fixture plans an x86-64 target even when the suite runs on AArch64.
+# Set RX_MARCH so importing the planner also avoids probing clang.
+with (mock.patch.dict(os.environ, {"RX_MARCH": "x86-64-v3"}),
+      mock.patch("platform.machine", return_value="x86_64")):
     spec.loader.exec_module(build)
 
 
