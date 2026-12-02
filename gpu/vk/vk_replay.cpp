@@ -6751,7 +6751,9 @@ struct Presenter {
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
-    bool started = false;
+    bool stop = false;
+    bool stopped = false;
+    std::thread *worker = nullptr;   // joined by stop_replay_and_presenter on explicit close
 };
 Presenter presenter;
 /// The copy's fence, in 100 ms steps: false after 4 s (a GPU that stopped: the present is not made) or a device lost. Less
@@ -6786,7 +6788,8 @@ void presenter_loop() {
     uint64_t next_id = 0;
     std::unique_lock lk(presenter.mu);
     for (;;) {
-        presenter.cv.wait(lk, [] { return presenter.busy; });
+        presenter.cv.wait(lk, [] { return presenter.stop || presenter.busy; });
+        if (presenter.stop) return;
         const uint32_t index = presenter.index;
         const VkSwapchainKHR sc = presenter.swapchain;
         const VkFence done = presenter.done;
@@ -6915,11 +6918,15 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, OutputTr
     HT_SCOPE("present_hand_off");
 #endif
     std::unique_lock lk(presenter.mu);
-    if (!presenter.started) {
-        presenter.started = true;
-        std::thread(presenter_loop).detach();
-    }
+    if (presenter.stop) return;
+    if (!presenter.worker) presenter.worker = new std::thread([] {
+        presenter_loop();
+        std::lock_guard done(presenter.mu);
+        presenter.stopped = true;
+        presenter.cv.notify_all();
+    });
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
+    if (presenter.stop) return;
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
     presenter.reflex_id = reflex_id;
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
@@ -7059,6 +7066,8 @@ struct Job {
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
 std::deque<Job> q_jobs;
+bool q_stop = false, q_stopped = false;
+std::thread *replay_worker = nullptr;   // joined by stop_replay_and_presenter on explicit close
 int q_presents = 0;
 bool q_busy = false;
 uint64_t q_handed = 0, q_done = 0;   // (jobs handed over and done: q_mu)
@@ -7479,14 +7488,15 @@ void replay_thread_main() {
             FpsRtWait rt_idle(fps_stats::kRtIdle);   // (the FPS counter's render lane: waiting for a job)
             // (gate_ready: the oldest job, once its frame's present is handed over or a game's thread waits for it)
             if (present_held)   // (the signal's job, or on without it)
-                q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return gate_ready(); });
+                q_cv.wait_for(lk, std::chrono::milliseconds(2), [] { return q_stop || gate_ready(); });
             else if (blocked_n.load())   // (a queue stopped at a wait: the next job, or on without it after a while)
-                q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return gate_ready(); });
+                q_cv.wait_until(lk, blocked_since + std::chrono::milliseconds(hold_ms()), [] { return q_stop || gate_ready(); });
             else
-                while (!gate_ready()) {
+                while (!q_stop && !gate_ready()) {
                     if (q_jobs.empty()) q_cv.wait(lk);
                     else q_cv.wait_until(lk, q_jobs.front().queued + gate_ms());
                 }
+            if (q_stop) return;
             if (gate_ready()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true;
             q_busy = true;
         }
@@ -7636,10 +7646,15 @@ void enqueue(Job&& j) {
 #endif
     j.queued = std::chrono::steady_clock::now();
     std::unique_lock lk(q_mu);
-    static bool started;
-    if (!started) {
-        started = true;
-        std::thread(replay_thread_main).detach();
+    if (q_stop) return;
+    if (!replay_worker) {
+        replay_worker = new std::thread([] {
+            replay_thread_main();
+            fps_render_thread_end();
+            std::lock_guard done(q_mu);
+            q_stopped = true;
+            q_idle.notify_all();
+        });
         logf("vk: the replay runs on a thread of its own, the render thread (RX_VK_ASYNC=0: on the submitting thread)");
     }
     if (j.kind == JOB_PRESENT) {   // (the game waits here while the present before it is not replayed: a frame ahead at most)
@@ -7647,7 +7662,8 @@ void enqueue(Job&& j) {
         if (q_presents >= presents_ahead()) {
             FpsWait room_wait(fps_stats::kWaitRender);   // (the FPS counter's Breakdown: the render thread a frame behind)
             const int64_t t0 = bh_now();
-            q_space.wait(lk, [] { return q_presents < presents_ahead(); });
+            q_space.wait(lk, [] { return q_stop || q_presents < presents_ahead(); });
+            if (q_stop) return;
             bh_st.room_ns += bh_now() - t0, bh_st.room_n++;
         }
         q_presents++;
@@ -7661,6 +7677,38 @@ void enqueue(Job&& j) {
     }
     q_jobs.push_back(std::move(j));
     q_cv.notify_one();
+}
+
+// Explicit close only. Reject new jobs, let the in-flight replay leave the
+// presenter, and join both before the swapchain is retired. A hung driver
+// still gets the old bounded close path; the host must not destroy under it.
+bool stop_replay_and_presenter_impl() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    {
+        std::unique_lock lk(q_mu);
+        q_stop = true;
+        q_cv.notify_all();
+        q_space.notify_all();
+        q_idle.notify_all();
+        if (!q_idle.wait_until(lk, deadline, [] { return !replay_worker || q_stopped; })) return false;
+    }
+    if (replay_worker) {
+        replay_worker->join();
+        delete replay_worker;
+        replay_worker = nullptr;
+    }
+    {
+        std::unique_lock lk(presenter.mu);
+        presenter.stop = true;
+        presenter.cv.notify_all();
+        if (!presenter.cv.wait_until(lk, deadline, [] { return !presenter.worker || presenter.stopped; })) return false;
+    }
+    if (presenter.worker) {
+        presenter.worker->join();
+        delete presenter.worker;
+        presenter.worker = nullptr;
+    }
+    return true;
 }
 
 void wait_queue_empty() {
@@ -7686,7 +7734,7 @@ void wait_queue_empty() {
     if (q_done >= upto) return;
     if (gate_on() && upto > gate_upto) gate_upto = upto, gate_st.demands++, q_cv.notify_all();   // (on without their present)
     const int64_t t0 = bh_now();
-    q_idle.wait(lk, [upto] { return q_done >= upto; });
+    q_idle.wait(lk, [upto] { return q_stop || q_done >= upto; });
     bh_st.catchup_ns += bh_now() - t0, bh_st.catchup_n++;
 }
 /// (work handed to the replay thread and not yet recorded)
@@ -7948,6 +7996,8 @@ uint64_t get_pushed() { return fence(); }
 
 
 } // namespace
+
+bool stop_replay_and_presenter() { return stop_replay_and_presenter_impl(); }
 
 /// (frame overlap, vk_internal.h; vk_draw.cpp push_constants) A draw or a dispatch is recorded now; follows: a dispatch, or a
 /// draw whose program follows pointers into the game's memory: its recording reads that memory at the GPU's time

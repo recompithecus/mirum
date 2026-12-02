@@ -9,6 +9,10 @@
    start so). Mouse: a click in the window captures it (relative motion, for nn_hid.c), Esc or leaving releases it.
    While the Insert menu is open the mouse is free (the cursor shown, for the menu's clicks: hos_mouse_pointer) and
    the game gets none of it; the capture it had comes back when the menu closes. */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <link.h>
+#include <unistd.h>
 #include "../hos_wide_size.h"
 #include "../hos.h"
 void hos_input_clear_toggles(void);
@@ -282,6 +286,39 @@ static void wonder_live_publish(int w, int h) {
 }
 uint64_t hos_wonder_window_pixels(void) { return wonder_window_pixels; }
 
+/* Xlib's default fatal-I/O handler calls exit() on the calling thread. The display is
+   already gone: Vulkan or SDL calls here would reenter the failed connection, and
+   joining a renderer from one of its own calls could deadlock. Keep the explicit
+   save grace period, then end without running C++ destructors under the workers. */
+struct _XDisplay;
+static int x11_connection_lost(struct _XDisplay *display) {
+    (void)display;
+    static const char message[] = "display: X11 connection lost; finishing pending writes before exit\n";
+    (void)write(STDERR_FILENO, message, sizeof message - 1);
+    void hos_fs_wait_writes_quiet(void);
+    hos_fs_wait_writes_quiet();
+    void hos_crash_clean_end(void);
+    hos_crash_clean_end();
+    _exit(0);
+}
+
+/* SDL can load Xlib with a private search path (and RTLD_LOCAL). Use that loaded
+   object rather than requiring an X11 link dependency on Wayland or headless. */
+static int install_x11_io_handler(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    (void)data;
+    const char *name = strrchr(info->dlpi_name, '/');
+    name = name ? name + 1 : info->dlpi_name;
+    if (strcmp(name, "libX11.so.6") && strncmp(name, "libX11.so.6.", 12)) return 0;
+    void *x11 = dlopen(info->dlpi_name, RTLD_LAZY | RTLD_NOLOAD);
+    if (!x11) return 0;
+    typedef int (*IoHandler)(struct _XDisplay *);
+    IoHandler (*set)(IoHandler) = (IoHandler (*)(IoHandler))dlsym(x11, "XSetIOErrorHandler");
+    if (set) set(x11_connection_lost);
+    dlclose(x11);
+    return set != NULL;
+}
+
 int hos_display_init(void) {
     if (env_on("HOS_HEADLESS")) return 0;
     if (!hos_sdl_load()) {
@@ -312,6 +349,7 @@ int hos_display_init(void) {
         fprintf(stderr, "display: SDL_Init: %s: no window\n", hos_sdl_error());
         return -1;
     }
+    dl_iterate_phdr(install_x11_io_handler, NULL);
     int w, h;
     if (hos_sdl_desktop_size(&w, &h)) hos_posix_window[1] = w, hos_posix_window[2] = h;
     hos_monitor_load();
