@@ -229,7 +229,7 @@ def main():
     controller = between(native, "/* An alternate native window and three output textures",
                          "static void detached_probe_capture(Ctx *c, const nvn_win *win) {")
     tag = between(native, "        uint64_t preview = 0;\n        if (__atomic_load_n(&detached_idle_enabled",
-                  "        if (preview)\n")
+                  "        static int trace_wonder = -1;")
     cc = shutil.which(args.cc)
     if not cc:
         raise SystemExit("test_output_rollback: no C compiler %r (pass --cc)" % args.cc)
