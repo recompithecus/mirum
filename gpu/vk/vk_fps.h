@@ -47,6 +47,7 @@ int fps_gpu_wait_kind();
 /// (longshot) The render thread (vk_replay.cpp replay_thread_main) marks itself; its waits by kind (fps_stats::RenderPart) are timed
 /// while the Breakdown is on, and its work is the rest of each frame
 void fps_render_thread();
+void fps_render_thread_end();
 bool fps_render_thread_on();   // (a render thread runs: the counter shows its lane)
 struct FpsRtWait {
     int kind;

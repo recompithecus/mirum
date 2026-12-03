@@ -51,6 +51,7 @@ int64_t fps_clock() { return prof_now(); }
 
 int fps_gpu_wait_kind() { return tt.gpu_kind; }
 void fps_render_thread() { on_render_thread = true, rt_running.store(true); }
+void fps_render_thread_end() { on_render_thread = false; rt_running.store(false); }
 bool fps_render_thread_on() { return rt_running.load(std::memory_order_relaxed); }
 FpsRtWait::FpsRtWait(int k) : kind(k), t0(on_render_thread && fps_breakdown_on() ? fps_clock() : 0) {}
 FpsRtWait::~FpsRtWait() {

@@ -1981,7 +1981,12 @@ void mkwvk_close_asked(void) {
     // (before anything that takes time: the caches' saves below and the 10 s for the workers, with the window not answering. A
     // player who quits again then ends the process (Force Quit, End task), and so does the system at a log-out: that end comes
     // after a quit, and must not count as a crash either)
+    static std::mutex close_mu;
+    std::lock_guard close_lock(close_mu);
+    if (dev.closing.exchange(true, std::memory_order_acq_rel)) return;
     crash_markers::close();
+    const bool joined = stop_replay_and_presenter();
+    logf(joined ? "vk: replay and presenter workers joined" : "vk: renderer workers did not stop in time");
     programs_census_log("close");
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
@@ -2004,7 +2009,7 @@ void mkwvk_close_asked(void) {
     // presenter not to make a chain again; the lost-surface path stays for when the compositor itself dies. The presenter
     // thread is drained first and present_image_mu is held through the retire (the same lock order present_image itself
     // uses: present_image_mu, then present_mu), so no present is mid-acquire on an image being destroyed.
-    dev.closing.store(true, std::memory_order_release);
+    if (!joined) return;
     // (longshot) a present can hold this mutex for as long as its fences run (the lost-window
     // acquire waits UINT64_MAX under it): the close must not hang behind one and stop the window
     // from closing at all. Take the mutex with a few seconds of patience; no mutex, or a presenter
