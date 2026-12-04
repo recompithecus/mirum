@@ -23,6 +23,10 @@ def main():
     start = source.index("    const PresentAspect aspect{", source.index("void present_image("))
     end = source.index("    if (src && framelog_on())", start)
     block = source[start:end]
+    host_source = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
+    start = host_source.index("static float host_aspect_ratio(void)")
+    end = host_source.index("static uint64_t host_wonder_wide_size(void)", start)
+    host_callback = host_source[start:end]
     header = (ROOT / "gpu/vk/vk_present_rect.h").as_posix()
     fixture = '#include "' + header + '"\n' + r'''
 #include <cstdint>
@@ -53,11 +57,21 @@ bool colour_vision_sdr(int, VkImageView, uint32_t, uint32_t, const int*, VkImage
     return false;
 }
 std::atomic<bool> present_native_pq{false};
+std::atomic<bool> present_wonder_hdr{false};
 struct { int hdr_contrast = 100; } opts;
 struct Host { float (*aspect_ratio)(); };
 Host* host;
 float logical_aspect;
 float aspect_callback() { return logical_aspect; }
+// Exercise the Linux host callback even when building the game-free fixture elsewhere.
+int hos_wonder_window_aspect;
+float hos_aspect_ratio;
+uint64_t live_pixels;
+uint64_t hos_wonder_live_pixels() { return live_pixels; }
+#ifndef __linux__
+#define __linux__ 1
+#endif
+''' + host_callback + r'''
 bool filtered;
 int clears, blits, scales, barriers, hdr_calls, hdr_barriers, logs;
 void logf(const char*, ...) { ++logs; }
@@ -76,9 +90,9 @@ void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue* color, int
 void image_barrier(int, VkImage, int, int) { ++barriers; }
 void full_barrier(int) { ++hdr_barriers; }
 VkImageView framegen_scaled_view() { return 117; }
-VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, bool pq, int mode = 0) {
-    CHECK(mode == 0);
-    CHECK(view == (filtered ? 117u : 7u) && pq == present_native_pq.load());
+VkImage framegen_hdr(int, VkImageView view, uint32_t, uint32_t, const int* crop, uint32_t w, uint32_t h, int mode, int colour = 0) {
+    CHECK(colour == 0);
+    CHECK(view == (filtered ? 117u : 7u) && mode == int(present_native_pq.load()));
     if (filtered) CHECK(crop == nullptr);
     ++hdr_calls; hdr_w = w; hdr_h = h;
     return hdr_ready ? 101 : VK_NULL_HANDLE;
@@ -99,8 +113,9 @@ void actual_present(VkImage src, uint32_t sw, uint32_t sh, const int* crop, VkIm
 ''' + block + r'''
 }
 void expect(VkImage src, uint32_t sw, uint32_t sh, const int* crop, uint32_t dw, uint32_t dh,
-            float aspect, PresentRect want, bool filter, bool with_host = true, bool with_callback = true) {
-    Host h{with_callback ? aspect_callback : nullptr}; host = with_host ? &h : nullptr;
+            float aspect, PresentRect want, bool filter, bool with_host = true, bool with_callback = true,
+            float (*callback)() = aspect_callback) {
+    Host h{with_callback ? callback : nullptr}; host = with_host ? &h : nullptr;
     logical_aspect = aspect; filtered = filter;
     dev.swap_extent = {dw, dh};
     clears = blits = scales = barriers = hdr_calls = hdr_barriers = 0;
@@ -149,13 +164,25 @@ int main() {
         hdr_ready = true;
         present_native_pq = false; dev.hdr = false;
     }
+    // Start Fold-shaped, then fit a portrait crop inside a larger texture.
+    // The portrait drawable must fit the actual portrait crop, not the startup ratio.
+    hos_aspect_ratio = 2448.0f / 1848.0f;
+    hos_wonder_window_aspect = 1;
+    CHECK(host_aspect_ratio() == hos_aspect_ratio); // No live drawable published yet.
+    live_pixels = (uint64_t{1920} << 32) | 1080;
+    const int portrait[4] = {0, 0, 1080, 1920};
+    expect(3, 2560, 1920, portrait, 1080, 1920, 0, {0, 0, 1080, 1920}, false, true, true, host_aspect_ratio);
+    // An old 16:9 frame still fits inside the portrait drawable rather than stretching.
+    expect(3, 2560, 1440, nullptr, 1080, 1920, 0, {0, 656, 1080, 607}, false, true, true, host_aspect_ratio);
+    hos_wonder_window_aspect = 0;
+    CHECK(host_aspect_ratio() == hos_aspect_ratio); // Other aspect modes keep the override.
     CHECK(logs == 1);
     // Startup has no game image: one full clear, then the window-sized overlay.
     Host h{aspect_callback}; host = &h; logical_aspect = wide;
     dev.swap_extent = {1600, 1000}; clears = blits = scales = barriers = 0;
     actual_present(0, 1600, 1000, nullptr, 0);
     CHECK(clears == 1 && blits == 0 && scales == 0 && barriers == 0);
-    std::puts("PASS: host aspect, crop, normal/generated frames, filter targets, bars and restore");
+    std::puts("PASS: host aspect, live Window crop, normal/generated frames, filter targets, bars and restore");
 }
 '''
     with tempfile.TemporaryDirectory(prefix="present-aspect-") as tmp:
