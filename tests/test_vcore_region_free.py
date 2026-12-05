@@ -70,6 +70,8 @@ static void hos_fatal(void *c, const char *what, ...) { (void)c; printf("FAIL: %
 
 /* the thread's virtual core, as hos_vcore_away / hos_vcore_back keep it (host/hos_thread.c) */
 static int held, takes;
+static int hos_tier_probe_phase() { return -1; }
+static void hos_log(const char*, ...) {}
 int hos_vcore_away(void) { if (!held) return 0; held = 0; return 1; }
 void hos_vcore_back(void) { if (!held) held = 1, takes++; }
 

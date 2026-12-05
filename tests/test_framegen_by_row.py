@@ -307,7 +307,10 @@ def main():
         "/* INIKEY */": block(menu, "const char* ini_key(const Row& r) {"),
         "/* LOOP */": loop,
     }
-    src_text = FIXTURE
+    aspect = (ROOT / "host/hos_wide_size.h").read_text(encoding="utf-8")
+    window_aspect = found(r"enum \{ HOS_WONDER_WINDOW_ASPECT = \d+ \};", aspect, "missing saved Window aspect")
+    # This fixture models the frame-generation row, not the host display choices.
+    src_text = window_aspect + "\nstatic int aspect_window_value() { return -1; }\n" + FIXTURE
     for key, value in parts.items():
         src_text = src_text.replace(key, value)
     # (the switches fg_possible and fg_asked read are the run's: none from the shell this runs in)

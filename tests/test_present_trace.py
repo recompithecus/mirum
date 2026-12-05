@@ -37,9 +37,10 @@ static volatile uint64_t hos_mkw_pacer;
 static uint32_t guest32;
 static int scans, steps, sleeps, reads;
 static int64_t clock_now;
-typedef struct { int unused; } nvn_tex;
-typedef struct { int ntex, crop[4], presents; } nvn_win;
-static nvn_win window = {1, {0}, 0};
+typedef struct { uint64_t gpu; struct { unsigned width, height; } d; } nvn_tex;
+typedef struct { int ntex, crop[4], presents, active; } nvn_win;
+static nvn_win window = {1, {0}, 0, 0};
+static int env_on(const char*) { return 0; }
 static nvn_tex texture;
 volatile LONG64 hos_present_count;
 static int has_vcore;
