@@ -126,7 +126,7 @@ class Builder(QWidget):
         self.folder = Path(saved.get("out") or args.out) if args.out == launcher.DEFAULT else args.out
         self.folder = self.folder.expanduser().resolve()
         self.game = saved.get("game") or ""
-        self.busy = self.valid = self.cancelled = False
+        self.busy = self.valid = self.cancelled = self.current = False
         self.process = None
         self.setWindowTitle("Wondershot Builder")
         self.setWindowIcon(QIcon(str(launcher.ROOT.parents[2] / "wondershot.png")))
@@ -221,6 +221,7 @@ class Builder(QWidget):
         for i, (title, subtitle) in enumerate([("Keep them where they are", "Linked. Keep the dump in place."),
                                                 ("Copy into the game folder", "Stands alone. Uses several GB more.")]):
             card = button(choices, "", self.save)
+            card.clicked.connect(lambda: self.refresh_buttons())
             card.setCheckable(True)
             card.setAccessibleName(title)
             card.setFixedHeight(56)
@@ -239,7 +240,7 @@ class Builder(QWidget):
         fields.addStretch()
         foot = group(setup, True, gap=18)
         self.hint = label(foot, "", "dim", True)
-        self.build = button(foot, "BUILD WONDERSHOT", self.start, "primary")
+        self.build = button(foot, "BUILD WONDERSHOT", self.primary, "primary")
         self.build.setFixedSize(min(320, self.width() // 3), 48)
         self.build.setEnabled(False)
         self.build_pages()
@@ -263,7 +264,19 @@ class Builder(QWidget):
 
     def play_controls(self, row):
         button(row, "Game settings", lambda: self.play(True))
-        button(row, "Play", self.play, "primary")
+        self.strip = button(row, "Play", self.strip_clicked, "primary")
+
+    def strip_clicked(self):
+        if self.current:
+            self.start()
+        else:
+            self.play()
+
+    def primary(self):
+        if self.current:
+            self.play()
+        else:
+            self.start()
 
     def build_pages(self):
         progress = self.page()
@@ -354,8 +367,6 @@ class Builder(QWidget):
     def refresh(self):
         installed = all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
         self.installed.setVisible(installed)
-        self.hint.setText("Update recompiles only what changed. Press Play to start your game." if installed else
-                          "The first build takes a while (your PC recompiles the whole game). After that, just press Play.")
         if installed:
             try:
                 lines = (self.folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
@@ -368,10 +379,35 @@ class Builder(QWidget):
             source = stamp.get("game")
             if not self.game and source and Path(source).exists():
                 self.game = source
-        self.build.setText("UPDATE WONDERSHOT" if installed else "BUILD WONDERSHOT")
+        self.refresh_buttons()
         short(self.path, str(self.folder), max(320, self.width() - 470))
         short(self.workspace, str(self.work()), self.width() - 360)
         self.step(1 if self.valid else 0)
+
+    def refresh_buttons(self):
+        """Update when this Builder is a newer release than the install, Rebuild when the choices differ, else Play."""
+        installed = all((self.folder / p).is_file() for p in ("wonder", "image.bin", "wonder_vk.so", "libSDL2-2.0.so.0"))
+        try:
+            lines = (self.folder / "wondershot_version.txt").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            lines = []
+        stamp = dict(line.split("=", 1) for line in lines if "=" in line)
+        version, files, source = (stamp.get(k, "") for k in ("version", "files", "game"))
+        tagged = self.launcher.builder.BUILDER_TAG.fullmatch
+        # (a build from source has no release to compare: it can always be built again)
+        outdated = not (tagged(version) and tagged(self.version)) or self.launcher.builder.newer(self.version, version)
+        changed = bool(files and files != ("copy" if self.modes.checkedId() == 1 else "link")
+                       or self.valid and source and Path(source).resolve() != Path(self.game).resolve())
+        self.current = installed and not outdated and not changed
+        self.build.setText("BUILD WONDERSHOT" if not installed else "UPDATE WONDERSHOT" if outdated else
+                           "REBUILD WONDERSHOT" if changed else "PLAY")
+        self.hint.setText("The first build takes a while (your PC recompiles the whole game). After that, just press Play." if not installed else
+                          "Update recompiles only what changed." if outdated else
+                          "Your choices differ from this install: rebuild to apply them." if changed else
+                          "Wondershot is up to date.")
+        self.build.setEnabled(self.current or self.valid)
+        self.strip.setText("Rebuild" if self.current else "Play")
+        self.strip.setEnabled(not self.current or self.valid)
 
     def verdict(self, text, state=0):
         self.valid = state == 1
@@ -380,7 +416,7 @@ class Builder(QWidget):
         self.dot.setStyleSheet(f"background:{color};border-radius:10px;color:white;font-weight:bold")
         self.status.setText(text)
         self.steps[0][2].setText("Found" if self.valid else "Choose your copy")
-        self.build.setEnabled(self.valid)
+        self.refresh_buttons()
         self.step(1 if self.valid else 0)
 
     def choose(self, file):

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -51,6 +52,7 @@ public partial class MainWindow : Window
     string? game;
     string outDir;
     bool gameOk, building;
+    bool upToDate;   // (the install folder already holds what a build would make: the big button is Play)
     string? builtFolder;
     string? buildWarning;   // (a step that did not finish but left a working game: "@@warn <text>", shown on the Done page)
     string? updateTag, updateUrl;   // (a newer release of the port than this install: its tag and its sources on GitHub)
@@ -133,7 +135,7 @@ public partial class MainWindow : Window
     {
         game = path;
         gameOk = false;
-        BuildButton.IsEnabled = false;
+        RefreshBuildButton();
         DropTitle.Text = Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : path;
         DropSub.Text = Directory.Exists(path) ? "folder" : "file";
         SetStatus(0, "Checking your game…");
@@ -163,7 +165,7 @@ public partial class MainWindow : Window
                 steps[0].State = 0;
                 steps[0].Sub = "Choose your copy";
             }
-            BuildButton.IsEnabled = gameOk && tools != null;
+            RefreshBuildButton();
         });
         mine.Start();
     }
@@ -272,7 +274,21 @@ public partial class MainWindow : Window
         Page(which);
     }
 
-    void Build_Click(object sender, RoutedEventArgs e) => StartBuild();
+    void Build_Click(object sender, RoutedEventArgs e)
+    {
+        if (upToDate) PlaySetup_Click(sender, e);
+        else Rebuild();
+    }
+
+    /// A build, from the newer release's sources when there is one the tools folder does not have yet
+    void Rebuild()
+    {
+        if (ReadStamp(outDir) != null && updateTag != null && updateUrl != null && Newer(updateTag, ToolsVersion()))
+            StartBuild("--update-to", updateTag, "--update-url", updateUrl);
+        else StartBuild();
+    }
+
+    void FilesChoice_Checked(object sender, RoutedEventArgs e) { if (IsInitialized && StepList.ItemsSource != null) RefreshBuildButton(); }
 
     void StartBuild(params string[] extra)
     {
@@ -401,7 +417,6 @@ public partial class MainWindow : Window
             return;
         }
         builtFolder ??= outDir;
-        if (updateTag != null) { updateTag = updateUrl = null; UpdatePill.Visibility = Visibility.Collapsed; }   // (the release is in)
         RefreshInstalled();
         for (var i = 0; i < 4; i++) steps[i].State = 2;
         steps[2].Sub = "Built";
@@ -446,24 +461,87 @@ public partial class MainWindow : Window
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// The install folder holds a Wondershot: say so, offer Play, and make the button an Update (the same build, from the game it
-    /// was made from, with the compiler's work kept: only what changed is compiled again)
+    /// The install folder holds a Wondershot: say so, and make the big button Play, or Update when a build would change it
     void RefreshInstalled()
     {
         var stamp = ReadStamp(outDir);
         InstalledStrip.Visibility = stamp != null ? Visibility.Visible : Visibility.Collapsed;
-        BuildButton.Content = stamp != null ? "UPDATE WONDERSHOT" : "BUILD WONDERSHOT";
-        BuildHint.Text = stamp != null ? "Updating builds again from the same game, and only recompiles what changed: it is quick. Press Play to start the game."
-                                       : "The first build takes a while (your PC recompiles the whole game). After that, just press Play.";
-        if (stamp == null) return;
-        stamp.TryGetValue("version", out var version);
-        stamp.TryGetValue("built", out var built);
-        InstalledTitle.Text = "Wondershot is installed here";
-        InstalledSub.Text = $"Release {(string.IsNullOrEmpty(version) || version == "dev" ? "from source" : version)}" + (string.IsNullOrEmpty(built) ? "" : $" · built {built}");
+        if (stamp != null)
+        {
+            stamp.TryGetValue("version", out var version);
+            stamp.TryGetValue("built", out var built);
+            InstalledTitle.Text = "Wondershot is installed here";
+            InstalledSub.Text = $"Release {(string.IsNullOrEmpty(version) || version == "dev" ? "from source" : version)}" + (string.IsNullOrEmpty(built) ? "" : $" · built {built}");
+        }
+        RefreshBuildButton();
         // (no game chosen yet: the one this folder was built from, when it is still where it was)
-        if (game == null && stamp.TryGetValue("game", out var g) && !string.IsNullOrWhiteSpace(g) && (Directory.Exists(g) || File.Exists(g)))
+        if (stamp != null && game == null && stamp.TryGetValue("game", out var g) && !string.IsNullOrWhiteSpace(g) && (Directory.Exists(g) || File.Exists(g)))
             UseGame(g);
     }
+
+    /// Update: the installed release is older than the tools' or than GitHub's newest (the same build, from the game it was made
+    /// from, with the compiler's work kept). Rebuild: another game or game-files choice. Otherwise there is nothing to build: Play.
+    void RefreshBuildButton()
+    {
+        var stamp = ReadStamp(outDir);
+        var version = stamp?.GetValueOrDefault("version") ?? "";
+        var have = ToolsVersion();
+        // (a build from source has no release to compare: it can always be built again)
+        var outdated = stamp != null && (VersionKey(version) == null || VersionKey(have) == null
+                                         || Newer(have, version) || (updateTag != null && Newer(updateTag, version)));
+        var changed = stamp != null && !outdated
+                      && ((stamp.GetValueOrDefault("files") is { Length: > 0 } files && files != (FilesCopy.IsChecked == true ? "copy" : "link"))
+                          || (gameOk && game != null && stamp.GetValueOrDefault("game") is { Length: > 0 } from && !SamePath(from, game)));
+        upToDate = stamp != null && !outdated && !changed;
+
+        BuildButton.Content = stamp == null ? "BUILD WONDERSHOT" : outdated ? "UPDATE WONDERSHOT" : changed ? "REBUILD WONDERSHOT" : "PLAY";
+        BuildButton.IsEnabled = upToDate || (gameOk && tools != null);
+        BuildHint.Text = stamp == null ? "The first build takes a while (your PC recompiles the whole game). After that, just press Play."
+                         : outdated ? "Updating builds again from the same game, and only recompiles what changed: it is quick."
+                         : changed ? "Your choices differ from this install: rebuild to apply them."
+                         : "Wondershot is up to date.";
+        // (up to date, the strip's button is the way to build again; otherwise it plays what is installed now)
+        StripButton.Content = upToDate ? "Rebuild" : "Play";
+        StripButton.IsEnabled = !upToDate || (gameOk && tools != null);
+
+        var pill = updateTag != null && Newer(updateTag, stamp != null ? version : have);
+        UpdatePill.Visibility = pill ? Visibility.Visible : Visibility.Collapsed;
+        if (pill) UpdateSub.Text = stamp != null ? "Click to update your install" : "Click to build this release";
+    }
+
+    void StripButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (upToDate) Rebuild();
+        else PlaySetup_Click(sender, e);
+    }
+
+    static bool SamePath(string a, string b)
+    {
+        try { return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
+    /// The release a build would make now: tools\version.txt, which an update rewrites ("dev" when run from source)
+    string ToolsVersion()
+    {
+        try { return tools == null ? "dev" : File.ReadAllText(Path.Combine(tools.Root, "version.txt")).Trim(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "dev"; }
+    }
+
+    /// make_wonder.py's version_key: v1.2.3-alpha.2 < -beta.1 < -rc.1 < v1.2.3. Null for what is not a release tag
+    static (Version Numbers, int Final, int Stage, long Number)? VersionKey(string tag)
+    {
+        var m = Regex.Match(tag.Trim(), @"^v?(\d+(?:\.\d+){1,3})(.*)$");
+        if (!m.Success || !Version.TryParse(m.Groups[1].Value, out var numbers)) return null;
+        var pre = m.Groups[2].Value.TrimStart('-', '+', '.').Trim().ToLowerInvariant();
+        if (pre.Length == 0) return (numbers, 1, 0, 0);
+        var p = Regex.Match(pre, @"^([a-z]*)\.?(\d*)");
+        long.TryParse(p.Groups[2].Value, out var number);
+        return (numbers, 0, Math.Max(0, Array.IndexOf(new[] { "alpha", "beta", "rc" }, p.Groups[1].Value)), number);
+    }
+
+    static bool Newer(string tag, string have) =>
+        VersionKey(tag) is { } a && (VersionKey(have) is not { } b || Comparer<(Version, int, int, long)>.Default.Compare(a, b) > 0);
 
     void PlaySetup_Click(object sender, RoutedEventArgs e) { builtFolder = outDir; Play_Click(sender, e); }
     void GameSettingsSetup_Click(object sender, RoutedEventArgs e) { builtFolder = outDir; GameSettings_Click(sender, e); }
@@ -493,13 +571,10 @@ public partial class MainWindow : Window
             updateTag = parts[1];
             updateUrl = parts[2];
             UpdateTitle.Text = $"Wondershot {updateTag} is out";
-            UpdateSub.Text = RefreshedFolderIsInstalled() ? "Click to update your install" : "Click to build this release";
-            UpdatePill.Visibility = Visibility.Visible;
+            RefreshBuildButton();
         });
         asker.Start();
     }
-
-    bool RefreshedFolderIsInstalled() => ReadStamp(outDir) != null;
 
     void UpdatePill_Click(object sender, MouseButtonEventArgs e)
     {
@@ -510,7 +585,8 @@ public partial class MainWindow : Window
                             "Wondershot Builder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        StartBuild("--update-to", updateTag, "--update-url", updateUrl);
+        if (Newer(updateTag, ToolsVersion())) StartBuild("--update-to", updateTag, "--update-url", updateUrl);
+        else StartBuild();
     }
 
     void BuilderUpdate_Click(object sender, RoutedEventArgs e)

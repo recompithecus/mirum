@@ -132,7 +132,7 @@
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
                                         <Button Content="Game settings" Style="{StaticResource GlassButton}" Click="GameSettingsSetup_Click" Margin="0,0,10,0"
                                                 ToolTip="Starts the game with its Insert menu already open, to set graphics, controls and HDR."/>
-                                        <Button Content="Play" Style="{StaticResource PinkButton}" Padding="24,6" FontSize="14" Click="PlaySetup_Click"/>
+                                        <Button x:Name="StripButton" Content="Play" Style="{StaticResource PinkButton}" Padding="24,6" FontSize="14" Click="StripButton_Click"/>
                                     </StackPanel>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock x:Name="InstalledTitle" Text="Wondershot is installed here" FontWeight="Bold" FontSize="14"/>
@@ -158,14 +158,14 @@
                                     <ColumnDefinition Width="10"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <RadioButton x:Name="FilesLink" GroupName="gamefiles" IsChecked="True" Style="{StaticResource ChoiceCard}"
+                                <RadioButton x:Name="FilesLink" GroupName="gamefiles" IsChecked="True" Checked="FilesChoice_Checked" Style="{StaticResource ChoiceCard}"
                                              ToolTip="The game folder reads your dump through a link. Keep the dump in place. For a .nup build, keep the extracted files in the build workspace.">
                                     <StackPanel>
                                         <TextBlock Text="Keep them where they are" FontWeight="SemiBold" FontSize="13.5"/>
                                         <TextBlock Text="Linked: no extra space. Don't move the dump." FontSize="11.5" Foreground="{StaticResource DimBrush}" TextWrapping="NoWrap"/>
                                     </StackPanel>
                                 </RadioButton>
-                                <RadioButton x:Name="FilesCopy" Grid.Column="2" GroupName="gamefiles" Style="{StaticResource ChoiceCard}"
+                                <RadioButton x:Name="FilesCopy" Grid.Column="2" GroupName="gamefiles" Checked="FilesChoice_Checked" Style="{StaticResource ChoiceCard}"
                                              ToolTip="romfs and dlc are copied into the game folder, which then stands on its own. It takes several GB more and a few minutes.">
                                     <StackPanel>
                                         <TextBlock Text="Copy into the game folder" FontWeight="SemiBold" FontSize="13.5"/>
