@@ -999,6 +999,62 @@ def patch_loop_pose(s):
     return s, 1
 
 
+# (Wonder) Frame counters in the logic graphs' expressions (AINB Element_Expression, EXB bytecode) add CastToInt(StepRate()):
+# the step cut to whole frames. At 60 fps the step is 1 and they count frames; above 60 it is the frame's own time (0.25 at
+# 240), cut to 0 every update, and the counter never moves. Roy's Showdown (#37): the ship's fade-out (BossRoyDVShip.root,
+# MaxFrame 26) never ends, so its IsEnd never feeds BoolToSuccess and phase 2 never starts (and the Wonder Fish Bones never
+# come, #38). Roy's front ships and the fade-in count the same way.
+# - f_82449730 is the native StepRate( Float ): x0 the float it writes, x1 the expression's context (its +0x20 gives the step).
+#   Its head hands both to hos_exb_step_begin, and the store of the step hands its bits to hos_exb_step_end.
+# - f_82445000 is the native CastToInt( Int, Float ), cut in place at x0. When it cuts the float StepRate just wrote (the same
+#   address, the same bits, on the same thread), hos_exb_step_int gives the whole frames with the fractions carried per
+#   counter (host/frame_whole.h, keyed by the context and the address) while the frames' own time is the step. Any other
+#   cast, and every cast at a cap of 60 (hos_exb_step_int gives -1), is cut as the game cuts it.
+EXB_STEP_HEAD = "void f_82449730(Ctx *__restrict A64_NOESC c) {\n"
+EXB_STEP_BEGIN = "    hos_exb_step_begin(c->x[0], c->x[1]);   /* (nx2/oot_patches.py: StepRate's float and context) */\n"
+EXB_STEP_STORE = "    { { uint64_t _v=0; memcpy(&_v,&c->vreg[0][0],4); recomp_store32(c,(c->x[19]+0ULL),_v); } }\n"
+EXB_STEP_STORE_NEW = ("    { { uint64_t _v=0; memcpy(&_v,&c->vreg[0][0],4); recomp_store32(c,(c->x[19]+0ULL),_v); "
+                      "hos_exb_step_end((uint32_t)_v); } }\n")
+EXB_CAST_HEAD = "void f_82445000(Ctx *__restrict A64_NOESC c) {\n"
+EXB_CAST_OLD = "    c->x[8]=recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,c->fpcr,&c->fpsr);\n"
+EXB_CAST_NEW = ("    { const int64_t _w = hos_exb_step_int(c->x[0], (uint32_t)(c->vreg[0][0]&UINT64_C(0xffffffff)));   "
+                "/* (nx2/oot_patches.py: StepRate's whole frames) */\n"
+                "      c->x[8] = _w >= 0 ? (uint64_t)(uint32_t)_w : recomp_fp_to_int(c->vreg[0][0]&UINT64_C(0xffffffff),32,32,1,3,"
+                "c->fpcr,&c->fpsr); }\n")
+EXB_STEP_DECL = ("extern void hos_exb_step_begin(uint64_t out, uint64_t ctx);\nextern void hos_exb_step_end(uint32_t bits);\n"
+                 "extern int64_t hos_exb_step_int(uint64_t at, uint32_t bits);\n")
+
+
+def _fn_span(s, head):
+    at = s.find(head)
+    if at < 0:
+        return -1, -1
+    end = s.find("\nvoid f_", at + len(head))
+    return at, end if end >= 0 else len(s)
+
+
+def patch_exb_step_cast(s):
+    """(s, the functions patched here, of 3 places in 2): StepRate's head and store, CastToInt( Int, Float )'s cut; a file
+    without them, one patched before, or one whose code differs is left as it is"""
+    done = 0
+    at, end = _fn_span(s, EXB_STEP_HEAD)
+    if at >= 0:
+        body = s[at:end]
+        if EXB_STEP_BEGIN not in body and body.count(EXB_STEP_STORE) == 1:
+            body = body.replace(EXB_STEP_HEAD, EXB_STEP_HEAD + EXB_STEP_BEGIN, 1).replace(EXB_STEP_STORE, EXB_STEP_STORE_NEW, 1)
+            s = s[:at] + body + s[end:]
+            done += 1
+    at, end = _fn_span(s, EXB_CAST_HEAD)
+    if at >= 0:
+        body = s[at:end]
+        if EXB_CAST_NEW not in body and body.count(EXB_CAST_OLD) == 1:
+            s = s[:at] + body.replace(EXB_CAST_OLD, EXB_CAST_NEW, 1) + s[end:]
+            done += 1
+    if done and EXB_STEP_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + EXB_STEP_DECL, 1)
+    return s, done
+
+
 # Counters that add the frame step, or the step times a whole number, cut to whole frames (host/frame_whole.h). At 60 fps the step
 # is 1; under a Frame rate cap above 60 it is the frame's own time, under 1 (0.42 at 144 fps), and the cut is 0 every frame:
 # - f_80a87e50, the pick-up indicator above Link's head (a rupee, a Deku Stick): the count it shows (+864) moves toward the
@@ -2204,6 +2260,10 @@ def patch_file(s, name, protect_hearts=False):
     if voice != out:
         lines.append("oot_patches: the Voice Language option followed after option.sav is read in " + name)
     out = voice
+    out, exb = patch_exb_step_cast(out)
+    counts["exb step casts"] += out.count("hos_exb_step_begin(c->x[0]") + out.count("hos_exb_step_int(c->x[0]")   # (now or before)
+    if exb:
+        lines.append("oot_patches: the logic graphs' StepRate cut to whole frames with the fractions carried in " + name)
     out, whole = patch_whole_frames(out)
     counts["whole sites"] += out.count(WHOLE_MARK)   # (made now, or by an earlier run over this file)
     if whole:
@@ -2318,6 +2378,8 @@ def report(paths, counts, protect_hearts=False):
     step_sites = total["step sites"]   # (the divides with the hook)
     step_files = [p for p, c in zip(paths, counts) if c["step sites"]]   # (the files that have it)
     whole_sites = total["whole sites"]   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)
+    if total["exb step casts"] != 2:   # (without them, above 60 fps Roy's Showdown stalls: #37)
+        print("oot_patches: WARNING: StepRate / CastToInt( Int, Float ) were found %d times, not 2" % total["exb step casts"])
     if total["sound jobs"] != 1:   # (without it, above 60 fps sounds and then the music can stop after a few loading zones)
         print("oot_patches: WARNING: the sound job was found %d times, not once" % total["sound jobs"])
     if total["music manager time"] != 1:   # (without it, above 60 fps the music manager's timers run at 60 / fps of real time)

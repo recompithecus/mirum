@@ -734,6 +734,32 @@ uint32_t hos_frame_whole_times(uint64_t at, uint32_t amount_bits, uint32_t times
     ReleaseSRWLockExclusive(&frame_whole_lock);
     return whole;
 }
+/* (Wonder, nx2/oot_patches.py patch_exb_step_cast) the logic graphs' expressions count frames with CastToInt(StepRate()): above
+   60 fps the step (0.25 at 240) is cut to 0 and the counter never moves (Roy's Showdown, #37). StepRate tells which float it
+   wrote and for which expression (begin: its address and context, end: its bits), per thread; the cast of that same float
+   hands out its whole frames with the fractions kept per counter (the context and the address), in a table of its own so the
+   graphs and the game's other counters do not evict each other. -1: any other cast, or a step that is cut as the game cuts it. */
+static FrameWhole exb_whole_state;
+static __thread struct { uint64_t out, ctx; uint32_t bits; int ready; } exb_step;
+void hos_exb_step_begin(uint64_t out, uint64_t ctx) {
+    exb_step.out = out, exb_step.ctx = ctx, exb_step.ready = 0;
+}
+void hos_exb_step_end(uint32_t bits) {
+    exb_step.bits = bits, exb_step.ready = 1;
+}
+int64_t hos_exb_step_int(uint64_t at, uint32_t bits) {
+    if (!exb_step.ready || at != exb_step.out || bits != exb_step.bits) return -1;
+    exb_step.ready = 0;
+    float step;
+    memcpy(&step, &bits, 4);
+    if (!(step > 0.0f && step < 1.0f)) return -1;   /* (stopped, or whole frames or more: the game's cut is right) */
+    AcquireSRWLockExclusive(&frame_whole_lock);
+    const int carry = carry_fractions();
+    const uint32_t whole = carry ? frame_whole(&exb_whole_state, exb_step.ctx * 0x9e3779b97f4a7c15ULL ^ at, bits, 1) : 0;
+    if (carry) whole_seen(bits, 1, whole, carry);
+    ReleaseSRWLockExclusive(&frame_whole_lock);
+    return carry ? (int64_t)whole : -1;
+}
 /* (nx2/oot_patches.py patch_loop_steps, patch_loop_pose) the step of an animation entry's clock, and the time a skeleton is drawn at,
    for a loop of one frame or less while the frames' own time is the step: whole frames, and the loop's start (host/loop_step.h,
    the frozen Zoras would twitch above a 60 cap), and at a cap of 60 while the step is not a whole frame (carry_fractions).
