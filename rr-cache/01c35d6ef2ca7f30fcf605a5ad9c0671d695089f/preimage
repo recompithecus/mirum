@@ -1,0 +1,366 @@
+<<<<<<<
+=======
+/* One Local Wireless node driven by commands on stdin, for tests/online/mesh_test.py. It calls the same SDK
+   entry points the game does, through the real transport, against a room service (usually wrangler dev).
+   Each command prints one result line. */
+>>>>>>>
+#include <assert.h>
+#include "hos.h"
+#define HOS_H
+#include "../../host/nn_wonder_ldn.c"
+
+void imp__ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb(Ctx *c) { RET(0); }
+<<<<<<<
+static volatile LONG events;
+void hos_system_event_signal(uint64_t key) { (void)key; InterlockedIncrement(&events); }
+void hos_sleep_ns(int64_t ns) { Sleep((DWORD)(ns / 1000000)); }
+int hos_vcore_away(void) { return 0; }
+void hos_wonder_online_room(int active) { (void)active; }
+void hos_vcore_back(void) {}
+void f_83e23480(Ctx *c) { (void)c; assert(!"Unexpected real SDK call"); }
+
+static unsigned char rooms[24][INFO_SIZE];
+static unsigned char last_info[INFO_SIZE]; /* The last NetworkInfo read, for the migration's whitelist. */
+static int own_node_before = -1;
+static unsigned room_count;
+static unsigned fd;
+
+static void security_for(const char *pin, unsigned char *security) {
+    memset(security, 0, 68);
+    if (pin && *pin) { security[0] = 1; security[2] = (unsigned char)strlen(pin); memcpy(security + 4, pin, strlen(pin)); }
+}
+static void bind_socket_for_test(void) {
+    Ctx c = {{fd}};
+    if (fd) imp__ZN2nn6socket5CloseEi(&c); /* The game closes its room sockets when it leaves a room. */
+    c = (Ctx){{2, 2, 17}};
+    imp__ZN2nn6socket6SocketEiii(&c);
+    fd = (unsigned)c.x[0];
+=======
+void hos_system_event_signal(uint64_t key) { (void)key; }
+void hos_sleep_ns(int64_t ns) { Sleep((DWORD)(ns / 1000000)); }
+int hos_vcore_away(void) { return 0; }
+void hos_vcore_back(void) {}
+void f_83e23480(Ctx *c) { (void)c; assert(!"Unexpected real SDK call"); }
+
+static unsigned bind_test_socket(void) {
+    Ctx c = {{2, 2, 17}};
+    imp__ZN2nn6socket6SocketEiii(&c);
+    unsigned fd = (unsigned)c.x[0];
+>>>>>>>
+    unsigned char addr[16] = {16, 2, 0x45, 0x23};
+    c = (Ctx){{fd, (uintptr_t)addr, sizeof addr}};
+    imp__ZN2nn6socket4BindEiPK8sockaddrj(&c);
+    assert(!c.x[0]);
+<<<<<<<
+    return fd;
+}
+static void send_test(unsigned fd, unsigned node, const char *message) {
+    unsigned char addr[16] = {16, 2, 0x45, 0x23, 169, 254, 114};
+    addr[7] = (unsigned char)(node + 1);
+    Ctx c = {{fd, (uintptr_t)message, strlen(message), 0, (uintptr_t)addr, sizeof addr}};
+    imp__ZN2nn6socket6SendToEiPKvmiPK8sockaddrj(&c);
+    assert(c.x[0] == strlen(message));
+}
+static void receive_test(unsigned fd, unsigned node, const char *message) {
+    for (int i = 0; i < 10000; ++i) {
+        char payload[32] = {0};
+        unsigned char addr[16] = {0};
+        uint32_t addr_size = sizeof addr;
+        Ctx c = {{fd, (uintptr_t)payload, sizeof payload, 0, (uintptr_t)addr, (uintptr_t)&addr_size}};
+        imp__ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj(&c);
+        if (c.x[0] == UINT64_MAX) continue;
+        assert(c.x[0] == strlen(message) && !strcmp(payload, message));
+        assert(addr_size == 16 && addr[0] == 16 && addr[1] == 2 && addr[7] == node + 1);
+        return;
+    }
+    assert(!"No packet received");
+}
+
+int main(int argc, char **argv) {
+    Ctx c = {0};
+    assert(argc == 2 && hos_wonder_ldn_enabled());
+    hos_wonder_discovery_socket_init(&c);
+    assert(!c.x[0]);
+    imp__ZN2nn6socket13IsInitializedEv(&c);
+    assert(c.x[0] == 1);
+    imp__ZN2nn3ldn10InitializeEv(&c);
+    assert(!c.x[0]);
+    if (!strcmp(argv[1], "host")) {
+        unsigned char cfg[32] = {0}, security[68] = {0}, user[48] = "Test host";
+        if (getenv("WONDER_CHECK_PASSWORD")) { security[0]=1; security[2]=4; memcpy(security+4,"1234",4); }
+        cfg[0] = 42; cfg[0x12] = 8;
+        imp__ZN2nn3ldn15OpenAccessPointEv(&c);
+        c = (Ctx){{(uintptr_t)"Wonder", 6}};
+        imp__ZN2nn3ldn16SetAdvertiseDataEPKvm(&c);
+        assert(!c.x[0]);
+        c = (Ctx){{(uintptr_t)cfg, (uintptr_t)security, (uintptr_t)user}};
+        imp__ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE(&c);
+        assert(!c.x[0]);
+        unsigned fd = bind_test_socket();
+        unsigned char empty[1] = {0};
+        c = (Ctx){{fd, (uintptr_t)empty, sizeof empty}};
+        imp__ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj(&c);
+        assert(c.x[0] == UINT64_MAX);
+        imp__ZN2nn6socket12GetLastErrnoEv(&c);
+        assert(c.x[0] == 11);
+        puts("ready");
+        fflush(stdout);
+        receive_test(fd, 1, "from guest");
+        send_test(fd, 1, "from host");
+        if (getenv("WONDER_REPEAT_GUEST")) { receive_test(fd, 1, "from guest"); send_test(fd, 1, "from host"); }
+        (void)getchar();
+        imp__ZN2nn3ldn14DestroyNetworkEv(&c);
+        assert(!c.x[0]);
+    } else {
+        unsigned char filter[0x60] = {0}, info[INFO_SIZE] = {0};
+        uint32_t count = 0;
+        filter[0] = 42; filter[0x5c] = 1;
+        imp__ZN2nn3ldn11OpenStationEv(&c);
+        c = (Ctx){{(uintptr_t)info, (uintptr_t)&count, 1, (uintptr_t)filter}};
+        imp__ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi(&c);
+        assert(!c.x[0]);
+        if (!strcmp(argv[1], "guest")) {
+            assert(count == 1 && info[0x67] == 1 && info[AD_SIZE] == 6);
+            assert(!memcmp(info + AD_DATA, "Wonder", 6));
+            filter[0] = 43;
+            c.x[0] = (uintptr_t)info;
+            imp__ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi(&c);
+            assert(!c.x[0] && count == 0);
+            unsigned char security[68] = {0}, user[48] = "Test guest";
+            if (getenv("WONDER_CHECK_PASSWORD")) {
+                security[0]=1; security[2]=4; memcpy(security+4,"1234",4);
+                security[4] ^= 1;
+                c = (Ctx){{(uintptr_t)info, (uintptr_t)security, (uintptr_t)user}};
+                imp__ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE(&c);
+                assert(c.x[0] != 0); security[4] ^= 1;
+            }
+            c = (Ctx){{(uintptr_t)info, (uintptr_t)security, (uintptr_t)user}};
+            imp__ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE(&c);
+            assert(!c.x[0]);
+            imp__ZN2nn3ldn8GetStateEv(&c);
+            assert(c.x[0] == CONNECTED);
+            c.x[0] = (uintptr_t)info;
+            imp__ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE(&c);
+            assert(!c.x[0] && info[0x67] == 2 && info[0xb3] == 1);
+#ifdef WONDER_WITH_ONLINE
+            if (online_mode) {
+                ULONGLONG started = GetTickCount64();
+                for (int i = 0; i < 1000; ++i) {
+                    c.x[0] = (uintptr_t)info;
+                    imp__ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE(&c);
+                    assert(!c.x[0]);
+                }
+                assert(GetTickCount64() - started < 200);
+            }
+#endif
+            unsigned char parameter[32];
+            c.x[0] = (uintptr_t)parameter;
+            imp__ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE(&c);
+            assert(!c.x[0] && !memcmp(parameter, info + 0x50, 16) &&
+                   !memcmp(parameter + 16, info + 0x10, 16));
+            unsigned fd = bind_test_socket();
+#ifdef WONDER_WITH_ONLINE
+            for (int i = 0; online_mode && !wonder_online_ready() && i < 300; ++i) Sleep(100);
+            assert(!online_mode || wonder_online_ready());
+#endif
+            send_test(fd, 0, "from guest");
+            receive_test(fd, 0, "from host");
+            imp__ZN2nn3ldn10DisconnectEv(&c);
+            assert(!c.x[0]);
+        } else {
+            assert(count == 0);
+        }
+=======
+}
+static void command(char *line) {
+    Ctx c = {0};
+    char word[32] = {0}, text[256] = {0};
+    int a = 0, b = 0;
+    sscanf(line, "%31s", word);
+    if (!strcmp(word, "host")) {
+        sscanf(line, "%*s %d %255s", &a, text);
+        unsigned char cfg[32] = {0}, security[68], user[48] = "Test host";
+        security_for(strcmp(text, "-") ? text : NULL, security);
+        cfg[0] = 42; cfg[0x12] = (unsigned char)a; put(cfg, 0x14, 7, 2);
+        imp__ZN2nn3ldn15OpenAccessPointEv(&c);
+        c = (Ctx){{(uintptr_t)"Wonder", 6}};
+        imp__ZN2nn3ldn16SetAdvertiseDataEPKvm(&c);
+        c = (Ctx){{(uintptr_t)cfg, (uintptr_t)security, (uintptr_t)user}};
+        imp__ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE(&c);
+        if (c.x[0]) { printf("err %#llx\n", (unsigned long long)c.x[0]); return; }
+        bind_socket_for_test();
+        printf("ok 0\n");
+    } else if (!strcmp(word, "scan")) {
+        unsigned char filter[0x60] = {0};
+        uint32_t count = 0;
+        filter[0] = 42; filter[0x5c] = 1;
+        if (state < ACCESS_POINT) imp__ZN2nn3ldn11OpenStationEv(&c);
+        c = (Ctx){{(uintptr_t)rooms, (uintptr_t)&count, 24, (uintptr_t)filter}};
+        imp__ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi(&c);
+        room_count = count;
+        printf("rooms %u", count);
+        for (unsigned i = 0; i < count; ++i) {
+            /* Discovery must never carry a station's name. */
+            for (unsigned n = 1; n < MAX_NODES; ++n) for (unsigned j = 0; j < NODE_SIZE; ++j) assert(!rooms[i][NODE + n * NODE_SIZE + j]);
+            printf(" %u/%u", rooms[i][0x67], rooms[i][0x66]);
+        }
+        printf("\n");
+    } else if (!strcmp(word, "join")) {
+        sscanf(line, "%*s %d %255s", &a, text);
+        if ((unsigned)a >= room_count) { printf("err missing\n"); return; }
+        unsigned char security[68], user[48] = "Test station";
+        security_for(strcmp(text, "-") ? text : NULL, security);
+        c = (Ctx){{(uintptr_t)rooms[a], (uintptr_t)security, (uintptr_t)user, 7, 0}};
+        imp__ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE(&c);
+        if (c.x[0]) { printf("err %#llx\n", (unsigned long long)c.x[0]); return; }
+        uint32_t ip = 0, mask = 0;
+        c = (Ctx){{(uintptr_t)&ip, (uintptr_t)&mask}};
+        imp__ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE(&c);
+        bind_socket_for_test();
+        printf("ok %u\n", ip - VIRTUAL_IP(0));
+    } else if (!strcmp(word, "hostprivate")) {
+        /* The game's host migration: re-host privately, accepting only the previous room's members by MAC
+           (from the last NetworkInfo read), and print the SecurityParameter the others reconnect with. */
+        sscanf(line, "%*s %d", &a);
+        if (state == STATION) imp__ZN2nn3ldn12CloseStationEv(&c);
+        unsigned char cfg[32] = {0}, security[68], parameter[32], user[48] = "Migrated host";
+        security_for(NULL, security);
+        cfg[0] = 42; cfg[0x12] = (unsigned char)a; put(cfg, 0x14, 7, 2);
+        for (unsigned i = 0; i < 32; ++i) parameter[i] = (unsigned char)(rand() ^ GetTickCount64() >> (i % 8));
+        /* Every member of the old room keeps its address (the departed host's too, as the game lists it). */
+        unsigned char entries[MAX_NODES][12] = {{0}};
+        for (unsigned n = 0; n < MAX_NODES; ++n) {
+            const unsigned char *node = last_info + NODE + n * NODE_SIZE;
+            if (node[11]) { memcpy(entries[n], node, 4); memcpy(entries[n] + 4, node + 4, 6); }
+        }
+        imp__ZN2nn3ldn15OpenAccessPointEv(&c);
+        c = (Ctx){{3}};
+        imp__ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE(&c);
+        for (unsigned n = 0; n < MAX_NODES; ++n) {
+            const unsigned char *node = last_info + NODE + n * NODE_SIZE;
+            if (!node[11] || n == own_node_before) continue;
+            uint64_t mac = 0; memcpy(&mac, node + 4, 6);
+            c = (Ctx){{mac}};
+            imp__ZN2nn3ldn20AddAcceptFilterEntryENS0_10MacAddressE(&c);
+        }
+        c = (Ctx){{(uintptr_t)cfg, (uintptr_t)security, (uintptr_t)parameter, (uintptr_t)user, MAX_NODES, (uintptr_t)entries}};
+        imp__ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE(&c);
+        if (c.x[0]) { printf("err %#llx\n", (unsigned long long)c.x[0]); return; }
+        bind_socket_for_test();
+        printf("ok ");
+        for (unsigned i = 0; i < 32; ++i) printf("%02x", parameter[i]);
+        printf("\n");
+    } else if (!strcmp(word, "joinprivate")) {
+        /* Reconnects by the SecurityParameter alone, without scanning, as the game does after a host left. */
+        sscanf(line, "%*s %255s", text);
+        unsigned char cfg[32] = {0}, security[68], parameter[32], user[48] = "Reconnecting";
+        for (unsigned i = 0; i < 32; ++i) { unsigned v; sscanf(text + i * 2, "%2x", &v); parameter[i] = (unsigned char)v; }
+        security_for(NULL, security);
+        cfg[0] = 42; put(cfg, 0x14, 7, 2);
+        if (state != STATION) imp__ZN2nn3ldn11OpenStationEv(&c);
+        c = (Ctx){{(uintptr_t)cfg, (uintptr_t)security, (uintptr_t)parameter, (uintptr_t)user, 7, 0}};
+        imp__ZN2nn3ldn14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE(&c);
+        if (c.x[0]) { printf("err %#llx\n", (unsigned long long)c.x[0]); return; }
+        bind_socket_for_test();
+        printf("ok %d\n", wonder_online_node());
+    } else if (!strcmp(word, "info")) {
+        unsigned char info[INFO_SIZE];
+        c = (Ctx){{(uintptr_t)info}};
+        imp__ZN2nn3ldn14GetNetworkInfoEPNS0_11NetworkInfoE(&c);
+        if (c.x[0]) { printf("err %#llx\n", (unsigned long long)c.x[0]); return; }
+        memcpy(last_info, info, INFO_SIZE);
+        own_node_before = wonder_online_node();
+        unsigned mask = 0, names_ok = 1, macs_distinct = 1;
+        for (unsigned n = 0; n < MAX_NODES; ++n) {
+            const unsigned char *node = info + NODE + n * NODE_SIZE;
+            if (!node[11]) continue;
+            mask |= 1u << n;
+            names_ok &= node[10] == n && get32(node, 0) == VIRTUAL_IP(n) && node[12] != 0;
+            for (unsigned m = 0; m < n; ++m)
+                if (info[NODE + m * NODE_SIZE + 11] && !memcmp(node + 4, info + NODE + m * NODE_SIZE + 4, 6)) macs_distinct = 0;
+        }
+        printf("info %u %u %#x %s\n", info[0x67], info[0x66], mask, names_ok && macs_distinct ? "distinct" : "CONFLICT");
+    } else if (!strcmp(word, "wait")) {
+        /* Waits until every channel to the other listed nodes is open. */
+        sscanf(line, "%*s %d", &a);
+        unsigned want = (unsigned)a & ~(1u << wonder_online_node());
+        for (int i = 0; i < 400 && (wonder_online_open_mask() & want) != want; ++i) Sleep(50);
+        printf("open %#x\n", wonder_online_open_mask());
+    } else if (!strcmp(word, "ip")) {
+        /* This node's own in-game address: its last octet. */
+        uint32_t ip = 0, mask = 0;
+        c = (Ctx){{(uintptr_t)&ip, (uintptr_t)&mask}};
+        imp__ZN2nn3ldn14GetIpv4AddressEPNS0_11Ipv4AddressEPNS0_10SubnetMaskE(&c);
+        printf(c.x[0] ? "err %#llx\n" : "ip %llu\n", c.x[0] ? (unsigned long long)c.x[0] : (unsigned long long)(ip & 255));
+    } else if (!strcmp(word, "send")) {
+        /* send <last octet of the target's address, or 255 for broadcast> <text> */
+        sscanf(line, "%*s %d %255s", &a, text);
+        unsigned char addr[16] = {16, 2, 0x45, 0x23, 169, 254, 114, (unsigned char)a};
+        c = (Ctx){{fd, (uintptr_t)text, strlen(text), 0, (uintptr_t)addr, sizeof addr}};
+        imp__ZN2nn6socket6SendToEiPKvmiPK8sockaddrj(&c);
+        printf(c.x[0] == strlen(text) ? "sent\n" : "err send\n");
+    } else if (!strcmp(word, "recv")) {
+        /* Prints every datagram that arrives within the time given, then "end". */
+        sscanf(line, "%*s %d", &a);
+        ULONGLONG until = GetTickCount64() + (ULONGLONG)a;
+        while (GetTickCount64() < until) {
+            char payload[300] = {0};
+            unsigned char addr[16] = {0};
+            uint32_t size = sizeof addr;
+            c = (Ctx){{fd, (uintptr_t)payload, sizeof payload - 1, 0, (uintptr_t)addr, (uintptr_t)&size}};
+            imp__ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj(&c);
+            if (c.x[0] == UINT64_MAX) continue;
+            assert(addr[1] == 2 && addr[4] == 169 && addr[5] == 254 && addr[6] == 114 && get16(addr, 2) == 0x2345);
+            printf("msg %u %s\n", addr[7], payload);
+        }
+        printf("end\n");
+    } else if (!strcmp(word, "state")) {
+        imp__ZN2nn3ldn8GetStateEv(&c);
+        b = (int)c.x[0];
+        imp__ZN2nn3ldn19GetDisconnectReasonEv(&c);
+        printf("state %d %d\n", b, (int)c.x[0]);
+    } else if (!strcmp(word, "requests")) {
+        unsigned wonder_online_requests(void);
+        printf("requests %u\n", wonder_online_requests());
+    } else if (!strcmp(word, "events")) {
+        printf("events %ld\n", events);
+    } else if (!strcmp(word, "reject")) {
+        sscanf(line, "%*s %d", &a);
+        c = (Ctx){{VIRTUAL_IP(a)}};
+        imp__ZN2nn3ldn6RejectENS0_11Ipv4AddressE(&c);
+        printf(c.x[0] ? "err %#llx\n" : "ok\n", (unsigned long long)c.x[0]);
+    } else if (!strcmp(word, "policy")) {
+        sscanf(line, "%*s %d", &a);
+        c = (Ctx){{(uint64_t)a}};
+        imp__ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE(&c);
+        printf(c.x[0] ? "err %#llx\n" : "ok\n", (unsigned long long)c.x[0]);
+    } else if (!strcmp(word, "disconnect")) {
+        imp__ZN2nn3ldn10DisconnectEv(&c);
+        printf(c.x[0] ? "err %#llx\n" : "ok\n", (unsigned long long)c.x[0]);
+    } else if (!strcmp(word, "destroy")) {
+        imp__ZN2nn3ldn14DestroyNetworkEv(&c);
+        printf(c.x[0] ? "err %#llx\n" : "ok\n", (unsigned long long)c.x[0]);
+    } else printf("err unknown\n");
+}
+
+int main(void) {
+    Ctx c = {0};
+    setvbuf(stdout, NULL, _IONBF, 0);
+    wonder_profile_set_privacy(getenv("WONDER_TEST_PRIVATE") ? 1 : 0);
+    hos_wonder_discovery_socket_init(&c);
+    assert(!c.x[0]);
+    imp__ZN2nn3ldn10InitializeEv(&c);
+    assert(!c.x[0]);
+    static uint64_t state_event[4];
+    c = (Ctx){{(uintptr_t)state_event}};
+    imp__ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE(&c);
+    printf("ready\n");
+    char line[512];
+    while (fgets(line, sizeof line, stdin)) {
+        if (!strncmp(line, "quit", 4)) break;
+        command(line);
+>>>>>>>
+    }
+    imp__ZN2nn3ldn8FinalizeEv(&c);
+    return 0;
+}

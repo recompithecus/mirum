@@ -1,0 +1,78 @@
+"""HDR keeps its startup rendering mode while the saved menu choice awaits a restart."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+menu = (root / 'gpu/vk/vk_menu.cpp').read_text(encoding='utf-8')
+main = (root / 'gpu/vk/vk_main.cpp').read_text(encoding='utf-8')
+replay = (root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
+assert 'hdr_at_start = opts.hdr;' in menu
+assert menu.index('hdr_at_start = opts.hdr;') < menu.index('restart_init();', menu.index('hdr_at_start = opts.hdr;'))
+assert not re.search(r'opts\.hdr\b', main + replay), 'A renderer path still uses the pending menu choice'
+functions = '\n'.join(re.search(r'^' + re.escape(prefix) + r'.*$', menu, re.M).group(0) for prefix in
+                      ('int menu_hdr_running()', 'bool scene_tonemap_on()', 'bool wonder_hdr_on()', 'bool menu_hdr_on()'))
+program = r"""
+#include <cassert>
+struct { int hdr, hdr_tonemap; } opts;
+struct { bool hdr; } dev;
+static int hdr_at_start;
+FUNCTIONS
+int main() {
+  for (int start : {0, 2}) {
+    opts.hdr = start; hdr_at_start = opts.hdr; dev.hdr = true; opts.hdr_tonemap = 1;
+    int changed = start ? 0 : 2;
+    opts.hdr = changed;
+    assert(menu_hdr_running() == start && menu_hdr_on() == (changed != 0));
+    assert(wonder_hdr_on() == (start == 2));
+    assert(scene_tonemap_on() == (start == 2));
+    opts.hdr = start;
+    assert(menu_hdr_running() == start && menu_hdr_on() == (start != 0));
+    opts.hdr = changed; hdr_at_start = opts.hdr; // next launch
+    assert(menu_hdr_running() == changed && wonder_hdr_on() == (changed == 2));
+  }
+}
+""".replace('#include <cassert>', '#include <cassert>\n#include <initializer_list>').replace('FUNCTIONS', functions)
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp)/'test.cpp'; exe = Path(tmp)/'test.exe'
+    source.write_text(program, encoding='utf-8')
+    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+<<<<<<<
+=======
+
+# Every window gets the float format, not only the first: the Window aspect makes a new one at each resize.
+host = (root / 'host/nvn_native.c').read_text(encoding='utf-8')
+window = host[host.index('static uint64_t wonder_hdr_tex[4];'):host.index('/* (Wonder HDR) a render target view')]
+program = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+enum { NVN_FORMAT_RGBA8 = 0x24, NVN_FORMAT_RGBA8_SRGB = 0x25, NVN_FORMAT_R11G11B10F = 0x3f };
+struct nvn_tex { struct { int format, width, height; } d; };
+struct nvn_win { int ntex; uint64_t tex[4]; };
+static nvn_tex textures[6];
+static const nvn_tex *win_tex(const nvn_win *o, int i) { return &textures[o->tex[i]]; }
+static int saved;
+int rx_option(int, int otherwise) { return otherwise; }
+int hos_ini_option(const char *, int) { return saved; }
+#define hos_log(...) ((void)0)
+WINDOW
+int main() {
+  for (auto &t : textures) t = {{NVN_FORMAT_RGBA8_SRGB, 16, 16}};
+  const nvn_win first{3, {0, 1, 2}}, resized{3, {3, 4, 5}};
+  saved = 2; wonder_hdr_window(&first);
+  saved = 0; wonder_hdr_window(&resized);   // the menu's choice waits for a restart
+  for (auto &t : textures) assert(t.d.format == NVN_FORMAT_R11G11B10F);
+  assert(wonder_hdr_tex[0] == 3 && wonder_hdr_tex[2] == 5);
+}
+""".replace('WINDOW', window)
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp)/'window.cpp'; exe = Path(tmp)/'window.exe'
+    source.write_text(program, encoding='utf-8')
+    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', str(source), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+>>>>>>>
+print('PASS: HDR remains in its startup mode until restart, in both directions')

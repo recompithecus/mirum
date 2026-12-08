@@ -1,0 +1,131 @@
+"""Exercise Wonder's real host framebuffer setup without game data or a GPU."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cc", default="gcc")
+    args = parser.parse_args()
+    host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
+    setup = host[host.index("static void wonder_wide_init("):host.index("int hos_camera_trace_enabled(")]
+    fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "host/hos_wide_size.h"
+#define IMAGE_BASE 0
+#define SM_CXSCREEN 0
+#define SM_CYSCREEN 1
+static uint8_t memory[0x2c71b14 + 4];
+static uint8_t *A64_MEM = memory;
+static uint64_t hos_wonder_wide_size, hos_wide_out;
+static float hos_wide_ratio, hos_aspect_ratio;
+static int handheld, follow, sw, sh;
+<<<<<<<
+=======
+/* Window mode: the drawable at the start, 0 when it is not chosen */
+static uint64_t window_pixels;
+static int hos_wonder_window_aspect;
+static float wonder_tall_scale = 1.0f, wonder_view_ratio = 16.0f / 9.0f;
+static size_t wonder_image_size;
+uint64_t hos_wonder_window_pixels(void) { return window_pixels; }
+void hos_wonder_view_boot(uint32_t w, uint32_t h) { (void)w; (void)h; }
+>>>>>>>
+int hos_output_handheld(void) { return handheld; }
+int hos_ini_option(const char *key, int fallback) { (void)key; (void)fallback; return follow; }
+void hos_monitor_prepare(void) {}
+int hos_monitor_screen_size(int *w, int *h) { *w = sw; *h = sh; return sw && sh; }
+int GetSystemMetrics(int which) { return which ? sh : sw; }
+#define hos_log(...) ((void)0)
+''' + setup + r'''
+static void check(unsigned w, unsigned h, int monitor, unsigned mw, unsigned mh, unsigned ew, unsigned eh) {
+    uint32_t original = 0x3fe38e3b;
+    memcpy(memory + 0x2c71b14, &original, 4);
+    hos_wonder_wide_size = hos_wide_out = 0;
+    follow = monitor; sw = (int)mw; sh = (int)mh;
+    wonder_wide_init(sizeof memory, w, h);
+    assert((uint32_t)hos_wonder_wide_size == ew);
+    assert((hos_wonder_wide_size >> 32) == eh);
+    assert(hos_wide_out == hos_wonder_wide_size);
+    assert(!hos_wonder_wide_size || (hos_aspect_ratio == hos_wide_ratio && fabs(hos_wide_ratio - (double)ew / eh) < 0.00001));
+    assert(hos_wonder_wide_size == 0 || (uint64_t)ew * eh <= 3840ULL * 2160);
+}
+<<<<<<<
+/* The gameplay view's own 16:9 constants follow the picture, only when they hold the build's values. */
+static void check_view(void) {
+    static uint8_t image[0x3aa0570 + 4];
+    const size_t at[] = {0x2c72098, 0x2c720f4, 0x2c72234, 0x3aa0568, 0x3aa0570};
+    const float stock[] = {27.555559f, -13.777780f, 13.777780f, 27.555559f, 27.555559f};
+    const float ratios[] = {64.0f / 27, 43.0f / 18, 12.0f / 5, 32.0f / 9};
+    for (int r = 0; r < 4; r++) {
+        for (int i = 0; i < 5; i++) memcpy(image + at[i], &stock[i], 4);
+        assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == 5);
+        for (int i = 0; i < 5; i++) {
+            float got;
+            memcpy(&got, image + at[i], 4);
+            assert(fabsf(got - stock[i] * ratios[r] / (16.0f / 9)) < 0.0001f);
+        }
+        assert(hos_wonder_widen_view(image, sizeof image, ratios[r]) == 0);   /* not widened twice */
+    }
+    for (int i = 0; i < 5; i++) memcpy(image + at[i], &stock[i], 4);
+    assert(hos_wonder_widen_view(image, sizeof image, 16.0f / 9) == 0);
+    assert(hos_wonder_widen_view(image, sizeof image, 4.0f / 3) == 0);
+    assert(hos_wonder_widen_view(image, 0x2c72000, 12.0f / 5) == 0);
+    /* a live resize: 16:9 -> 21:9 -> 32:9 -> portrait leaves the shipped values again */
+    float was = 16.0f / 9;
+    const float steps[] = {43.0f / 18, 32.0f / 9, 9.0f / 16};
+    for (int s = 0; s < 3; s++) {
+        assert(hos_wonder_rewiden_view(image, sizeof image, was, steps[s]) == 5);
+        for (int i = 0; i < 5; i++) {
+            float got;
+            memcpy(&got, image + at[i], 4);
+            assert(fabsf(got - stock[i] * hos_wonder_view_factor(steps[s])) < 0.0001f);
+        }
+        was = steps[s];
+    }
+    for (int i = 0; i < 5; i++) assert(!memcmp(image + at[i], &stock[i], 4));
+}
+int main(void) {
+    check_view();
+    assert(!hos_wonder_window_aspect && wonder_tall_scale == 1.0f && wonder_view_ratio > 0);
+=======
+int main(void) {
+>>>>>>>
+    check(1920, 1080, 0, 5120, 2160, 1920, 1080);
+    check(2560, 1440, 0, 5120, 2160, 2560, 1440);
+    check(3840, 2160, 0, 5120, 2160, 3840, 2160);
+    check(2560, 1440, 1, 3440, 1440, 3440, 1440);
+    check(1920, 1080, 1, 5120, 2160, 2560, 1080);
+    check(3440, 1440, 0, 1920, 1080, 3440, 1440);
+    check(5120, 2160, 0, 5120, 2160, 4416, 1864);
+    check(5120, 2880, 0, 5120, 2880, 3840, 2160);
+    check(2560, 1440, 1, 0, 0, 2560, 1440);
+    check(0, 0, 1, 3440, 1440, 0, 0);
+<<<<<<<
+=======
+    window_pixels = (uint64_t)1080 << 32 | 2560;   /* the drawable decides, not the size or the screen */
+    check(1920, 1080, 0, 1920, 1080, 2560, 1080);
+    assert(hos_wonder_window_aspect == 1 && wonder_view_ratio == 2560.0f / 1080);
+    window_pixels = 0, hos_wonder_window_aspect = 0;
+>>>>>>>
+    handheld = 1;
+    check(2560, 1440, 1, 3440, 1440, 0, 0);
+    return 0;
+}
+'''
+    with tempfile.TemporaryDirectory(prefix="wonder-output-") as directory:
+        source, exe = Path(directory)/"test.c", Path(directory)/"test.exe"
+        source.write_text(fixture, encoding="utf-8")
+        subprocess.run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT), str(source), "-o", str(exe), "-lm"], check=True)
+        subprocess.run([str(exe)], check=True)
+    print("PASS: native Wonder docked output, monitor aspect, explicit sizes, pool cap and handheld isolation")
+
+
+if __name__ == "__main__":
+    main()

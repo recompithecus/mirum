@@ -1,0 +1,27 @@
+# Wondershot room service
+
+This Cloudflare Worker handles room discovery, admission and WebRTC signaling. It does not run the game. Gameplay travels directly between peers or through Cloudflare TURN, using encrypted WebRTC data channels.
+
+## Deployment
+
+Run `npm ci` and `npm test`. Authenticate Wrangler to your own Cloudflare account. Set `TURN_KEY_ID` and `TURN_API_TOKEN` with `wrangler secret put` using interactive input; never put the values in source or a client. A private deployment additionally sets `TEST_ACCESS_KEY`. The committed configuration omits account identifiers and secret values and defaults to private operation. Only explicitly set `PRIVATE_TEST` to `"false"` after validating admission and service limits.
+
+The official client uses the Wondershot service URL in `host/wonder_online/transport.cpp`. Self-hosters can set `WONDER_ONLINE_SERVICE` to their own HTTPS endpoint. Plain HTTP is accepted only for localhost development. Released clients need no Cloudflare account, private access file or administrator key.
+
+## Limits and privacy
+
+<<<<<<<
+Daily ceilings are deployment variables: `CREATE_LIMIT` room creations (default 500) and `TURN_LIMIT` TURN credential issuances (default 2000; a four-PC room in Private relay takes up to four, one per member), enforced by one durable budget. Per-location admission limiting is 20 attempts per minute per hashed network address, so a household of several PCs can create, join and rejoin; general traffic is limited separately. Each room also limits admission attempts. Reaching a limit denies requests rather than increasing it automatically. These ceilings are not a billing guarantee: an issued TURN credential can relay for up to six hours, so they do not cap TURN bandwidth. Do not enable a paid plan or billing without the operator's explicit decision.
+
+There are two protocols side by side. Protocol 2 (`/rooms/...`) is the original one host and one guest, kept for released clients. Protocol 3 (`/v2/rooms/...`) holds as many PCs as the game's own Local Wireless network asks for (`NetworkConfig.nodeCountMax`, at most the eight `nn::ldn` allows); how many players each PC brings is the game's business. The service owns membership: it assigns node slots, writes each station's node entry into the shared NetworkInfo and accepts only the host's own fields from the host. Every pair of members connects directly (a WebRTC mesh); the service relays signaling addressed from one authenticated member to another. Each member keeps one hibernating WebSocket to its room, which pushes membership and signaling changes and otherwise sleeps, so a connected room costs no requests while it plays (WebSocket keep-alive pings are free). HTTP polling remains for networks that block WebSockets. A member whose socket drops keeps its seat for 30 seconds (the host for 60). The room list keeps a protocol 3 room until the room removes itself or its six-hour lifetime ends.
+
+Admission checks a salted hash of the game's security configuration before issuing a member's capabilities, and refuses a persistent player identity that is already in the room, so every member is a distinct player. A departure invalidates that member's bearer token and every pairing it had; a rejoin gets a new seat epoch. Room credentials expire after six hours. Directory advertisements omit every station's name and unused node/padding data.
+=======
+The initial service limits are 50 room creations and 100 TURN credential issuances per UTC day, enforced by one durable budget. Per-location admission limiting is 6 attempts per minute per hashed network address; general traffic is limited separately. Room admission also limits failed attempts. Reaching a limit denies requests rather than increasing it automatically. These application limits are not a billing guarantee or a strict cap on all bandwidth that already-issued TURN credentials can use. Do not enable a paid plan or billing without the operator's explicit decision.
+
+Rooms support one host and one guest. Admission checks a salted hash of the game's security configuration before issuing guest capabilities. Guest departure rotates its bearer token and signaling generation. Heartbeats remove stale guests and hosts; room credentials expire after six hours. Directory advertisements expire independently and omit guest names and unused node/padding data.
+>>>>>>>
+
+Permanent TURN keys remain Worker secrets. Clients necessarily receive temporary TURN credentials and their own session bearer token. Profiles retain a random network identity locally; the service receives its fingerprint for duplicate-player detection, not a Nintendo identity. Names are user-chosen public room data. Peer IP addresses are visible in Direct preferred mode; Private relay filters direct candidates. Cloudflare necessarily processes connection metadata. Production request-body and raw signaling logs must remain disabled; error responses contain no credentials or submitted payloads.
+
+Use `npm test` for runtime tests. Local development can run `wrangler dev --ip 127.0.0.1 --var PRIVATE_TEST:false --var TURN_ENABLED:false` for direct connectivity without any production secrets.
