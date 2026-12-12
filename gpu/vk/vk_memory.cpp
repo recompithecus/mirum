@@ -279,6 +279,25 @@ constexpr unsigned long kUdmabufCreate = (1ul << 30) | (sizeof(UdmabufCreate) <<
 int dmabuf_memfd = -2, dmabuf_dev = -1, dmabuf_failures = 0;
 uint64_t dmabuf_limit = 0;
 
+/// udmabuf's size limit in bytes: size_limit_mb, or its default, 64 MB, where that can't be read (a container) or holds no
+/// number
+uint64_t udmabuf_limit_bytes() {
+    uint64_t limit = 64ull << 20;
+    if (FILE* f = fopen("/sys/module/udmabuf/parameters/size_limit_mb", "r")) {
+        unsigned long long mb = 0;
+        if (fscanf(f, "%llu", &mb) == 1 && mb) limit = mb << 20;
+        fclose(f);
+    }
+    return limit;
+}
+/// The most one dma-buf of a pool holds: the limit, or RX_VK_DMABUF_PIECE_MB's less. A larger pool is several, bound into a
+/// sparse buffer (import_dma_buf_pieces)
+uint64_t udmabuf_piece_bytes(uint64_t limit) {
+    if (const char* e = getenv("RX_VK_DMABUF_PIECE_MB"))
+        if (atoll(e) > 0) return std::min<uint64_t>(limit, (uint64_t)atoll(e) << 20);
+    return limit;
+}
+
 /// The memory of guest [lo, lo + size) as an imported dma-buf; VK_NULL_HANDLE when udmabuf or the import refused it
 VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
     UdmabufCreate c{(uint32_t)dmabuf_memfd, 1 /* UDMABUF_FLAGS_CLOEXEC */, lo, size};
@@ -420,15 +439,8 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
         if (fd >= 0 && dev.dma_buf_import && vkGetMemoryFdPropertiesKHR && !nvidia) dmabuf_dev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
         if (fd >= 0 && dmabuf_dev >= 0) {
             dmabuf_memfd = fd;
-            dmabuf_limit = 64ull << 20;
-            if (FILE* f = fopen("/sys/module/udmabuf/parameters/size_limit_mb", "r")) {
-                unsigned long long mb = 0;
-                if (fscanf(f, "%llu", &mb) == 1 && mb) dmabuf_limit = mb << 20;
-                fclose(f);
-            }
-            piece = dmabuf_limit;
-            if (const char* e = getenv("RX_VK_DMABUF_PIECE_MB"))
-                if (atoll(e) > 0) piece = std::min<uint64_t>(piece, (uint64_t)atoll(e) << 20);
+            dmabuf_limit = udmabuf_limit_bytes();
+            piece = udmabuf_piece_bytes(dmabuf_limit);
         }
         logf("vk: guest memory as dma-bufs: %s", dmabuf_memfd >= 0 ? "yes" : !fn ? "no (no memfd window, or RX_VK_NO_DMABUF)"
                  : fd < 0 ? "no (the window is anonymous memory)" : !dev.dma_buf_import ? "no (VK_EXT_external_memory_dma_buf)"
@@ -747,9 +759,12 @@ uint64_t memory_guest_pages() {
 
 /// (Linux) The guest memory can go to the GPU as dma-bufs alone: the window a memfd's (hos_posix_guest_memfd),
 /// /dev/udmabuf to make them and the driver to import them (VK_EXT_external_memory_dma_buf), as import_dma_buf asks. Not
-/// NVIDIA's driver, which refuses them (import_dma_buf). A driver with no host-pointer import then needs nothing more:
-/// Borealis, Mesa's driver for Apple's GPUs under Asahi
-static bool dma_buf_route() {
+/// NVIDIA's driver, which refuses them (import_dma_buf). And every pool has to get in: one larger than a dma-buf may be is
+/// several, bound into a sparse buffer, so without sparse binding udmabuf's limit has to hold the whole guest window; else
+/// such a pool would never be imported and nothing drawn from it, with the renderer started (review of #2692). A driver
+/// with no host-pointer import then needs nothing more: Borealis, Mesa's driver for Apple's GPUs under Asahi. why: what is
+/// missing, when it is
+static bool dma_buf_route(const char** why = nullptr) {
 #ifdef __linux__
     // (a --prepare-shaders run imports no guest memory: it has no window to import, and only compiles programs)
     if (env_on("LONGSHOT_PREPARE_ONLY")) return dev.dma_buf_import && vkGetMemoryFdPropertiesKHR;
@@ -761,8 +776,13 @@ static bool dma_buf_route() {
     const int u = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
     if (u < 0) return false;
     close(u);
+    if (!dev.sparse_buffers && udmabuf_piece_bytes(udmabuf_limit_bytes()) < host->guest_size()) {
+        if (why) *why = "no sparse binding for the pools larger than udmabuf's size_limit_mb";
+        return false;
+    }
     return true;
 #else
+    (void)why;
     return false;
 #endif
 }
@@ -785,9 +805,10 @@ bool memory_init() {
     if (const long s = sysconf(_SC_PAGESIZE); s > 0) host_page = std::max<uint64_t>(host_page, (uint64_t)s);
 #endif
     if (!dev.external_memory_host) {
-        if (!dma_buf_route()) {
-            logf("vk: no VK_EXT_external_memory_host and no dma-buf of the guest window: the guest memory cannot be "
-                 "imported (needed for now)");
+        const char* why = nullptr;
+        if (!dma_buf_route(&why)) {
+            logf("vk: no VK_EXT_external_memory_host and no dma-buf of the guest window%s%s: the guest memory cannot be "
+                 "imported (needed for now)", why ? ", " : "", why ? why : "");
             return false;
         }
         align = host_page;

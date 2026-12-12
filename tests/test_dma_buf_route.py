@@ -37,9 +37,6 @@ enum VkDriverId { VK_DRIVER_ID_MESA_RADV = 3, VK_DRIVER_ID_NVIDIA_PROPRIETARY = 
 struct { bool dma_buf_import = true, sparse_buffers = false; VkDriverId driver_id = VK_DRIVER_ID_MESA_RADV; } dev;
 void* vkGetMemoryFdPropertiesKHR = (void*)1;
 bool env_on(const char*) { return false; }
-// (the game's settings as the run started: dmabuf_piece_mb, RX_VK_DMABUF_PIECE_MB's setting; 0 Auto)
-struct StartSettings { int32_t dmabuf_piece_mb = 0; } start_settings;
-const StartSettings& settings_start() { return start_settings; }
 static int memfd() { return 3; }
 #define RTLD_DEFAULT nullptr
 static void* fixture_dlsym(void*, const char* name) { return strcmp(name, "hos_posix_guest_memfd") ? nullptr : (void*)memfd; }
@@ -65,7 +62,9 @@ struct { uint64_t guest_size() const { return 512ull << 30; } } host_obj, *host 
 static int failures = 0;
 static void expect(const char* what, bool sparse, const char* limit, const char* piece_mb, bool want) {
     dev.sparse_buffers = sparse, limit_text = limit;
-    start_settings.dmabuf_piece_mb = piece_mb ? std::atoi(piece_mb) : 0;
+    // (RX_VK_DMABUF_PIECE_MB is read from the environment here, not from the game's settings as in Longshot)
+    if (piece_mb) setenv("RX_VK_DMABUF_PIECE_MB", piece_mb, 1);
+    else unsetenv("RX_VK_DMABUF_PIECE_MB");
     const bool got = dma_buf_route();
     if (got != want) {
         std::fprintf(stderr, "FAIL %s: the route %s, should %s\n", what, got ? "taken" : "refused", want ? "be taken" : "not be");
