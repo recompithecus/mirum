@@ -486,7 +486,9 @@ static void four_poll(int i, int64_t now) {
 /* one poll: controllers plugged in or gone (each second), then every open one's buttons, sticks and rumble */
 /* (Wondershot) which pad is which player. A player can be given a pad by name (the Controls page's Controller row: kept in
    longshot_options.ini as player_pad<N>=<name>); a player without one is Auto: the pads nobody asked for take the lowest players
-   no name holds, in the order they connected, and keep their number while they are open */
+   no name holds, in the order they connected, and keep their number while they are open. A name holds its player only while a
+   pad of that name is connected, and stays saved for when it is: held without one, player 1's name made the only controller
+   player 2, and a game that reads player 1 alone got no input (tests/test_player_pad_names.py) */
 static SRWLOCK want_lock = SRWLOCK_INIT;
 static char want_name[4][128];
 void hos_sdl_player_pad(int player, const char *name) {
@@ -531,7 +533,7 @@ static void assign_players(void) {
         for (int b = a; b > 0 && pads[order[b]].serial < pads[order[b - 1]].serial; b--) {
             const int t = order[b]; order[b] = order[b - 1]; order[b - 1] = t;
         }
-    int was[MAX_PADS], taken = 0, named = 0;
+    int was[MAX_PADS], taken = 0;
     for (int k = 0; k < MAX_PADS; k++) was[k] = pads[k].player, pads[k].player = -1;
     char want[4][128];
     AcquireSRWLockShared(&want_lock);
@@ -539,7 +541,6 @@ static void assign_players(void) {
     ReleaseSRWLockShared(&want_lock);
     for (int p = 0; p < 4; p++) {   /* (a player a name holds: the pad of that name that was already it, else the first) */
         if (!want[p][0]) continue;
-        named |= 1 << p;
         int pick = -1;
         for (int j = 0; j < n && pick < 0; j++) {
             const int k = order[j];
@@ -556,13 +557,13 @@ static void assign_players(void) {
     for (int j = 0; j < n; j++) {   /* (the rest keep their number when nothing holds it, else take the lowest free) */
         const int k = order[j];
         if (pads[k].player >= 0) continue;
-        if (was[k] >= 0 && !((taken | named) >> was[k] & 1)) pads[k].player = (int8_t)was[k], taken |= 1 << was[k];
+        if (was[k] >= 0 && !(taken >> was[k] & 1)) pads[k].player = (int8_t)was[k], taken |= 1 << was[k];
     }
     for (int j = 0; j < n; j++) {
         const int k = order[j];
         if (pads[k].player >= 0) continue;
         for (int p = 0; p < 4; p++)
-            if (!((taken | named) >> p & 1)) { pads[k].player = (int8_t)p; taken |= 1 << p; break; }
+            if (!(taken >> p & 1)) { pads[k].player = (int8_t)p; taken |= 1 << p; break; }
     }
     for (int k = 0; k < MAX_PADS; k++)
         if (pads[k].gc && pads[k].player != was[k] && pads[k].player >= 0)
